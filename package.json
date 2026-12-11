@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-esignly",
-	"version": "1.0.4",
+	"version": "1.0.6",
 	"description": "n8n node for integrating with eSignly API",
 	"license": "MIT",
 	"homepage": "https://esignly.com",
@@ -41,8 +41,8 @@
 		]
 	},
 	"devDependencies": {
-		"@eslint/js": "^10.0.1",
-		"@n8n/node-cli": "*",
+		"@eslint/js": "^9.39.4",
+		"@n8n/node-cli": "^1.5.5",
 		"eslint": "9.39.4",
 		"n8n-core": "^2.16.1",
 		"n8n-workflow": "^2.16.0",
