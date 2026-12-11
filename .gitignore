@@ -1,0 +1,10 @@
+dist
+node_modules
+.env
+*.log
+*.tgz
+.npmrc
+CREDENTIALS.md
+test.pdf
+testing-tools/
+

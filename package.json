@@ -1,0 +1,56 @@
+{
+	"name": "n8n-nodes-esignly",
+	"version": "1.0.4",
+	"description": "n8n node for integrating with eSignly API",
+	"license": "MIT",
+	"homepage": "https://esignly.com",
+	"keywords": [
+		"n8n-community-node-package",
+		"esignly",
+		"e-signature",
+		"signing"
+	],
+	"author": {
+		"name": "eSignly",
+		"email": "help@esignly.com"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/esignly-app/n8n-nodes-esignly.git"
+	},
+	"scripts": {
+		"build": "n8n-node build",
+		"build:watch": "tsc --watch",
+		"dev": "n8n-node dev",
+		"lint": "n8n-node lint",
+		"lint:fix": "n8n-node lint --fix",
+		"release": "n8n-node release",
+		"prepublishOnly": "npm run build"
+	},
+	"files": [
+		"dist"
+	],
+	"n8n": {
+		"n8nNodesApiVersion": 1,
+		"strict": true,
+		"credentials": [
+			"dist/credentials/EsignlyModernApi.credentials.js"
+		],
+		"nodes": [
+			"dist/nodes/Esignly/Esignly.node.js"
+		]
+	},
+	"devDependencies": {
+		"@eslint/js": "^10.0.1",
+		"@n8n/node-cli": "*",
+		"eslint": "9.39.4",
+		"n8n-core": "^2.16.1",
+		"n8n-workflow": "^2.16.0",
+		"prettier": "3.8.3",
+		"release-it": "20.2.0",
+		"typescript": "5.9.3"
+	},
+	"peerDependencies": {
+		"n8n-workflow": "*"
+	}
+}
