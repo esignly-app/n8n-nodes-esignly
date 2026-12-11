@@ -1,4 +1,5 @@
-import {
+import type {
+	IAuthenticateGeneric,
 	ICredentialTestRequest,
 	ICredentialType,
 	INodeProperties,
@@ -8,7 +9,7 @@ export class EsignlyModernApi implements ICredentialType {
 	name = 'esignlyModernApi';
 	displayName = 'eSignly Modern API';
 	documentationUrl = 'https://esignly.com';
-	icon = 'file:esignly.svg' as const;
+	icon = { light: 'file:esignly.svg', dark: 'file:esignly.svg' } as const;
 	properties: INodeProperties[] = [
 		{
 			displayName: 'API Key',
@@ -35,12 +36,15 @@ export class EsignlyModernApi implements ICredentialType {
 		},
 	];
 
-	async authenticate(this: any, credentials: any, requestOptions: any) {
-		requestOptions.headers = requestOptions.headers || {};
-		requestOptions.headers['Authorization'] = `Bearer ${credentials.apiKey}`;
-		requestOptions.headers['X-Api-Key'] = `${credentials.apiKey}`;
-		return requestOptions;
-	}
+	authenticate: IAuthenticateGeneric = {
+		type: 'generic',
+		properties: {
+			headers: {
+				Authorization: '=Bearer {{$credentials.apiKey}}',
+				'X-Api-Key': '={{$credentials.apiKey}}',
+			},
+		},
+	};
 
 	test: ICredentialTestRequest = {
 		request: {
