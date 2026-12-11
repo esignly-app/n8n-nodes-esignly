@@ -208,6 +208,7 @@ export class Esignly implements INodeType {
 				displayName: 'Payload JSON',
 				name: 'body',
 				type: 'string',
+				required: true,
 				typeOptions: { rows: 4 },
 				default: '{}',
 				displayOptions: {
@@ -222,6 +223,7 @@ export class Esignly implements INodeType {
 				displayName: 'Document Source',
 				name: 'documentSource',
 				type: 'options',
+				required: true,
 				options: [
 					{ name: 'Binary Data (From Previous Node)', value: 'binary' },
 					{ name: 'File URL', value: 'url' },
@@ -265,19 +267,6 @@ export class Esignly implements INodeType {
 					},
 				},
 				description: 'Public URL to download the document from',
-			},
-			{
-				displayName: 'Idempotency Key',
-				name: 'idempotencyKey',
-				type: 'string',
-				default: '',
-				displayOptions: {
-					show: {
-						resource: ['signingRequest'],
-						operation: ['create', 'createFromTemplate'],
-					},
-				},
-				description: 'Optional Idempotency Key (UUID) to prevent duplicate requests. If left empty, an automatic UUID will be generated.',
 			},
 			{
 				displayName: 'Template Name or ID',
@@ -328,45 +317,6 @@ export class Esignly implements INodeType {
 				description: 'Title of the signing request',
 			},
 			{
-				displayName: 'Message',
-				name: 'message',
-				type: 'string',
-				default: '',
-				displayOptions: {
-					show: {
-						resource: ['signingRequest'],
-						operation: ['create', 'createFromTemplate'],
-					},
-				},
-				description: 'Optional message for the signers',
-			},
-			{
-				displayName: 'Description',
-				name: 'description',
-				type: 'string',
-				default: '',
-				displayOptions: {
-					show: {
-						resource: ['signingRequest'],
-						operation: ['createFromTemplate'],
-					},
-				},
-				description: 'Optional description of the signing request',
-			},
-			{
-				displayName: 'Chain',
-				name: 'chain',
-				type: 'boolean',
-				default: false,
-				displayOptions: {
-					show: {
-						resource: ['signingRequest'],
-						operation: ['createFromTemplate'],
-					},
-				},
-				description: 'Whether signing should be chained/sequential',
-			},
-			{
 				displayName: 'Signers by Role',
 				name: 'templateRoles',
 				type: 'resourceMapper',
@@ -401,6 +351,7 @@ export class Esignly implements INodeType {
 				displayName: 'Recipient Input Mode',
 				name: 'recipientInputMode',
 				type: 'options',
+				required: true,
 				options: [
 					{ name: 'UI', value: 'ui' },
 					{ name: 'JSON', value: 'json' },
@@ -485,6 +436,7 @@ export class Esignly implements INodeType {
 				displayName: 'Recipients JSON',
 				name: 'recipients',
 				type: 'string',
+				required: true,
 				typeOptions: { rows: 4 },
 				default: '[]',
 				displayOptions: {
@@ -500,6 +452,7 @@ export class Esignly implements INodeType {
 				displayName: 'Field Input Mode',
 				name: 'fieldInputMode',
 				type: 'options',
+				required: true,
 				options: [
 					{ name: 'UI', value: 'ui' },
 					{ name: 'JSON', value: 'json' },
@@ -668,6 +621,7 @@ export class Esignly implements INodeType {
 				displayName: 'Fields JSON',
 				name: 'fields',
 				type: 'string',
+				required: true,
 				typeOptions: { rows: 4 },
 				default: '[]',
 				displayOptions: {
@@ -680,17 +634,83 @@ export class Esignly implements INodeType {
 				description: 'JSON array string of sign fields',
 			},
 			{
-				displayName: 'Polling Timeout (Seconds)',
-				name: 'pollingTimeout',
-				type: 'number',
-				default: 60,
+				displayName: 'Additional Fields',
+				name: 'additionalFields',
+				type: 'collection',
+				placeholder: 'Add Field',
+				default: {},
 				displayOptions: {
 					show: {
 						resource: ['signingRequest'],
 						operation: ['create'],
 					},
 				},
-				description: 'Maximum time to wait for document conversion before failing',
+				options: [
+					{
+						displayName: 'Idempotency Key',
+						name: 'idempotencyKey',
+						type: 'string',
+						default: '',
+						description: 'Optional Idempotency Key (UUID) to prevent duplicate requests. If left empty, an automatic UUID will be generated.',
+					},
+					{
+						displayName: 'Message',
+						name: 'message',
+						type: 'string',
+						default: '',
+						description: 'Optional message for the signers',
+					},
+					{
+						displayName: 'Polling Timeout (Seconds)',
+						name: 'pollingTimeout',
+						type: 'number',
+						default: 60,
+						description: 'Maximum time to wait for document conversion before failing',
+					},
+				],
+			},
+			{
+				displayName: 'Additional Fields',
+				name: 'additionalTemplateFields',
+				type: 'collection',
+				placeholder: 'Add Field',
+				default: {},
+				displayOptions: {
+					show: {
+						resource: ['signingRequest'],
+						operation: ['createFromTemplate'],
+					},
+				},
+				options: [
+					{
+						displayName: 'Chain',
+						name: 'chain',
+						type: 'boolean',
+						default: false,
+						description: 'Whether signing should be chained/sequential',
+					},
+					{
+						displayName: 'Description',
+						name: 'description',
+						type: 'string',
+						default: '',
+						description: 'Optional description of the signing request',
+					},
+					{
+						displayName: 'Idempotency Key',
+						name: 'idempotencyKey',
+						type: 'string',
+						default: '',
+						description: 'Optional Idempotency Key (UUID) to prevent duplicate requests. If left empty, an automatic UUID will be generated.',
+					},
+					{
+						displayName: 'Message',
+						name: 'message',
+						type: 'string',
+						default: '',
+						description: 'Optional message for the signers',
+					},
+				],
 			},
 			{
 				displayName: 'Assignment Key',
@@ -939,13 +959,14 @@ export class Esignly implements INodeType {
 								}
 							}
 
-							let idempotencyKey = this.getNodeParameter('idempotencyKey', i, '') as string;
+							const additionalFields = this.getNodeParameter('additionalFields', i, {}) as IDataObject;
+							let idempotencyKey = (additionalFields.idempotencyKey as string) || '';
 							if (!idempotencyKey) {
 								idempotencyKey = generateUUID();
 							}
-							const pollingTimeout = this.getNodeParameter('pollingTimeout', i, 60) as number;
+							const pollingTimeout = (additionalFields.pollingTimeout as number) ?? 60;
 							const title = this.getNodeParameter('title', i, '') as string;
-							const message = this.getNodeParameter('message', i, '') as string;
+							const message = (additionalFields.message as string) || '';
 							const recipients = recipientsParsed;
 							const fields = fieldsParsed;
 
@@ -1051,10 +1072,11 @@ export class Esignly implements INodeType {
 						} else if (operation === 'createFromTemplate') {
 							const templateKey = this.getNodeParameter('templateKey', i) as string;
 							const title = this.getNodeParameter('title', i, '') as string;
-							const message = this.getNodeParameter('message', i, '') as string;
-							const description = this.getNodeParameter('description', i, '') as string;
-							const chain = this.getNodeParameter('chain', i, false) as boolean;
-							let idempotencyKey = this.getNodeParameter('idempotencyKey', i, '') as string;
+							const additionalFields = this.getNodeParameter('additionalTemplateFields', i, {}) as IDataObject;
+							const message = (additionalFields.message as string) || '';
+							const description = (additionalFields.description as string) || '';
+							const chain = Boolean(additionalFields.chain);
+							let idempotencyKey = (additionalFields.idempotencyKey as string) || '';
 							if (!idempotencyKey) idempotencyKey = generateUUID();
 
 							let recipients: IRecipientInput[] = [];
