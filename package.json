@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-esignly",
-	"version": "1.0.6",
+	"version": "1.0.7",
 	"description": "n8n node for integrating with eSignly API",
 	"license": "MIT",
 	"homepage": "https://esignly.com",
