@@ -1,77 +1,146 @@
 import {
+	IDataObject,
 	IExecuteFunctions,
+	IHttpRequestOptions,
 	ILoadOptionsFunctions,
 	INodeExecutionData,
 	INodePropertyOptions,
 	INodeType,
 	INodeTypeDescription,
-	NodeOperationError,
+	JsonObject,
 	NodeApiError,
-	ResourceMapperFields,
+	NodeConnectionTypes,
+	NodeOperationError,
 	ResourceMapperField,
+	ResourceMapperFields,
+	sleep,
 } from 'n8n-workflow';
-declare const require: any;
-declare const Buffer: any;
-const fs = require('fs');
-const path = require('path');
 
-function generateUUID() {
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-        const r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
-        return v.toString(16);
-    });
-}
-
-function sanitizeIdentifier(key: string, name: string = 'identifier'): string {
-    const cleaned = (key || '').trim();
-    if (!cleaned) {
-        throw new Error(`${name} is required.`);
-    }
-    if (!/^[a-zA-Z0-9_\-]+$/.test(cleaned)) {
-        throw new Error(`Invalid ${name}: contains unsafe characters.`);
-    }
-    return cleaned;
-}
-
-function validateDocumentUrl(urlStr: string): string {
-    const trimmed = (urlStr || '').trim();
-    if (!trimmed) {
-        throw new Error('Document URL cannot be empty.');
-    }
-    const urlMatch = trimmed.match(/^(https?:\/\/)?([^/:]+)(:\d+)?(\/.*)?$/i);
-    if (!urlMatch) {
-        throw new Error('Malformed URL format.');
-    }
-    if (!/^https?:\/\//i.test(trimmed)) {
-        throw new Error('Document URL must use http or https protocol.');
-    }
-    const hostname = (urlMatch[2] || '').toLowerCase();
-    if (
-        hostname === 'localhost' ||
-        hostname.endsWith('.localhost') ||
-        hostname === '127.0.0.1' ||
-        hostname === '::1' ||
-        hostname === '169.254.169.254' ||
-        hostname.startsWith('10.') ||
-        hostname.startsWith('192.168.') ||
-        /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname)
-    ) {
-        throw new Error('Access to local or private network addresses is restricted for security.');
-    }
-    return trimmed;
-}
-
+const BASE_URL = 'https://acc.esignly.com';
 const MAX_DOCUMENT_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
+
+interface IRecipientInput {
+	name?: string;
+	email?: string;
+	role?: string;
+	kind?: string;
+	private_message?: string;
+}
+
+interface IFieldInput {
+	type?: string;
+	page?: string | number;
+	recipient_index?: string | number;
+	top?: string | number;
+	left?: string | number;
+	width?: string | number;
+	height?: string | number;
+	required?: boolean;
+	label?: string;
+	option1?: string;
+	option2?: string;
+	additionalOptionsUi?: {
+		optionValues?: Array<{ text?: string } | string>;
+	};
+	optionsUi?: {
+		optionValues?: Array<{ text?: string } | string>;
+	};
+	options?: string | Array<{ text?: string; value?: string } | string>;
+}
+
+interface ITemplateRole {
+	name?: string;
+	role?: string;
+}
+
+interface ITemplateRecord {
+	id?: string;
+	template_key?: string;
+	title?: string;
+	name?: string;
+	roles?: Array<ITemplateRole | string>;
+	signer_roles?: Array<ITemplateRole | string>;
+}
+
+interface IHttpErrorLike {
+	message?: string;
+	statusCode?: number;
+	response?: {
+		statusCode?: number;
+		body?: unknown;
+	};
+}
+
+function generateUUID(): string {
+	return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+		const r = (Math.random() * 16) | 0;
+		const v = c === 'x' ? r : (r & 0x3) | 0x8;
+		return v.toString(16);
+	});
+}
+
+function sanitizeIdentifier(node: ReturnType<IExecuteFunctions['getNode']>, key: string, name: string, itemIndex?: number): string {
+	const cleaned = (key || '').trim();
+	if (!cleaned) {
+		throw new NodeOperationError(node, `${name} is required.`, { itemIndex });
+	}
+	if (!/^[a-zA-Z0-9_-]+$/.test(cleaned)) {
+		throw new NodeOperationError(node, `Invalid ${name}: contains unsafe characters.`, { itemIndex });
+	}
+	return cleaned;
+}
+
+function validateDocumentUrl(node: ReturnType<IExecuteFunctions['getNode']>, urlStr: string, itemIndex: number): string {
+	const trimmed = (urlStr || '').trim();
+	if (!trimmed) {
+		throw new NodeOperationError(node, 'Document URL cannot be empty.', { itemIndex });
+	}
+	const urlMatch = trimmed.match(/^(https?:\/\/)?([^/:]+)(:\d+)?(\/.*)?$/i);
+	if (!urlMatch) {
+		throw new NodeOperationError(node, 'Malformed URL format.', { itemIndex });
+	}
+	if (!/^https?:\/\//i.test(trimmed)) {
+		throw new NodeOperationError(node, 'Document URL must use http or https protocol.', { itemIndex });
+	}
+	const hostname = (urlMatch[2] || '').toLowerCase();
+	if (
+		hostname === 'localhost' ||
+		hostname.endsWith('.localhost') ||
+		hostname === '127.0.0.1' ||
+		hostname === '::1' ||
+		hostname === '169.254.169.254' ||
+		hostname.startsWith('10.') ||
+		hostname.startsWith('192.168.') ||
+		/^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname)
+	) {
+		throw new NodeOperationError(node, 'Access to local or private network addresses is restricted for security.', {
+			itemIndex,
+		});
+	}
+	return trimmed;
+}
+
+function fileNameFromUrl(rawUrl: string): string {
+	try {
+		const clean = rawUrl.split('?')[0].split('#')[0];
+		const parts = clean.split('/');
+		const last = parts[parts.length - 1];
+		return last && last.trim() ? decodeURIComponent(last.trim()) : 'document.pdf';
+	} catch {
+		return 'document.pdf';
+	}
+}
 
 export class Esignly implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'eSignly',
 		name: 'esignly',
-		icon: 'file:esignly.svg',
+		icon: { light: 'file:esignly.svg', dark: 'file:esignly.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + " " + $parameter["resource"]}}',
 		description: 'Consume eSignly API',
+		usableAsTool: true,
 		defaults: {
 			name: 'eSignly',
 		},
@@ -81,8 +150,8 @@ export class Esignly implements INodeType {
 				required: true,
 			},
 		],
-		inputs: ['main'],
-		outputs: ['main'],
+		inputs: [NodeConnectionTypes.Main],
+		outputs: [NodeConnectionTypes.Main],
 		properties: [
 			{
 				displayName: 'Resource',
@@ -90,24 +159,19 @@ export class Esignly implements INodeType {
 				type: 'options',
 				noDataExpression: true,
 				options: [
+					{ name: 'API Key', value: 'apiKey' },
 					{ name: 'Signing Request', value: 'signingRequest' },
 					{ name: 'Template', value: 'template' },
-					{ name: 'API Key', value: 'apiKey' },
 				],
 				default: 'signingRequest',
 			},
-			
-			// --- OPERATIONS ---
-			
 			{
 				displayName: 'Operation',
 				name: 'operation',
 				type: 'options',
 				noDataExpression: true,
 				displayOptions: { show: { resource: ['apiKey'] } },
-				options: [
-					{ name: 'Preflight', value: 'preflight', description: 'API key preflight', action: 'Preflight api key' },
-				],
+				options: [{ name: 'Preflight', value: 'preflight', action: 'Preflight API key' }],
 				default: 'preflight',
 			},
 			{
@@ -117,14 +181,14 @@ export class Esignly implements INodeType {
 				noDataExpression: true,
 				displayOptions: { show: { resource: ['signingRequest'] } },
 				options: [
-					{ name: 'Get API Signing Request', value: 'get', description: 'Get full signing request details', action: 'Get a signing request' },
-					{ name: 'Download Document', value: 'download', description: 'Download signed document', action: 'Download a signing request document' },
-					{ name: 'List API Signing Requests', value: 'list', description: 'List API signing requests', action: 'List signing requests' },
+					{ name: 'Cancel', value: 'cancel', description: 'Cancel an active signing request', action: 'Cancel a signing request' },
 					{ name: 'Create (Raw)', value: 'create', description: 'Create signing request', action: 'Create a signing request' },
 					{ name: 'Create From Template', value: 'createFromTemplate', description: 'Create a signing request from template', action: 'Create a signing request from template' },
-					{ name: 'Cancel', value: 'cancel', description: 'Cancel signing request', action: 'Cancel a signing request' },
-					{ name: 'Delete', value: 'delete', description: 'Delete signing request', action: 'Delete a signing request' },
-					{ name: 'Update Recipient Email', value: 'updateRecipientEmail', description: 'Update recipient email', action: 'Update recipient email' },
+					{ name: 'Delete', value: 'delete', description: 'Delete a signing request', action: 'Delete a signing request' },
+					{ name: 'Download Document', value: 'download', description: 'Download signed document', action: 'Download a signing request document' },
+					{ name: 'Get API Signing Request', value: 'get', description: 'Get full signing request details', action: 'Get a signing request' },
+					{ name: 'List API Signing Requests', value: 'list', description: 'Retrieve all API signing requests', action: 'List signing requests' },
+					{ name: 'Update Recipient Email', value: 'updateRecipientEmail', description: 'Change the email address of a recipient', action: 'Update recipient email' },
 				],
 				default: 'list',
 			},
@@ -135,18 +199,16 @@ export class Esignly implements INodeType {
 				noDataExpression: true,
 				displayOptions: { show: { resource: ['template'] } },
 				options: [
-					{ name: 'Get API Template Details', value: 'get', description: 'Get API template details', action: 'Get a template' },
-					{ name: 'List API Templates', value: 'list', description: 'List of template', action: 'List templates' },
+					{ name: 'Get API Template Details', value: 'get', description: 'Retrieve template details by key', action: 'Get a template' },
+					{ name: 'List API Templates', value: 'list', description: 'Retrieve all available templates', action: 'List templates' },
 				],
 				default: 'get',
 			},
-			// --- PROPERTIES ---
-			
-			// For API Key preflight POST body
 			{
-				displayName: 'Body (JSON)',
+				displayName: 'Payload JSON',
 				name: 'body',
-				type: 'json',
+				type: 'string',
+				typeOptions: { rows: 4 },
 				default: '{}',
 				displayOptions: {
 					show: {
@@ -154,7 +216,7 @@ export class Esignly implements INodeType {
 						operation: ['preflight'],
 					},
 				},
-				description: 'Body of the request as a JSON object',
+				description: 'Request payload serialized as a JSON string',
 			},
 			{
 				displayName: 'Document Source',
@@ -162,7 +224,6 @@ export class Esignly implements INodeType {
 				type: 'options',
 				options: [
 					{ name: 'Binary Data (From Previous Node)', value: 'binary' },
-					{ name: 'Local File Path', value: 'filePath' },
 					{ name: 'File URL', value: 'url' },
 				],
 				default: 'binary',
@@ -173,22 +234,6 @@ export class Esignly implements INodeType {
 					},
 				},
 				description: 'How to provide the document to be signed',
-			},
-			{
-				displayName: 'File Path',
-				name: 'filePath',
-				type: 'string',
-				default: '',
-				placeholder: '/path/to/document.pdf',
-				required: true,
-				displayOptions: {
-					show: {
-						resource: ['signingRequest'],
-						operation: ['create'],
-						documentSource: ['filePath'],
-					},
-				},
-				description: 'Absolute path to the document file (e.g. /path/to/contract.pdf)',
 			},
 			{
 				displayName: 'Binary Property',
@@ -235,7 +280,7 @@ export class Esignly implements INodeType {
 				description: 'Optional Idempotency Key (UUID) to prevent duplicate requests. If left empty, an automatic UUID will be generated.',
 			},
 			{
-				displayName: 'Template',
+				displayName: 'Template Name or ID',
 				name: 'templateKey',
 				type: 'options',
 				typeOptions: {
@@ -249,10 +294,10 @@ export class Esignly implements INodeType {
 				},
 				default: '',
 				required: true,
-				description: 'Select a template from your eSignly account',
+				description: 'Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>',
 			},
 			{
-				displayName: 'Template',
+				displayName: 'Template Name or ID',
 				name: 'templateKey',
 				type: 'options',
 				typeOptions: {
@@ -266,7 +311,7 @@ export class Esignly implements INodeType {
 				},
 				default: '',
 				required: true,
-				description: 'Select a template from your eSignly account',
+				description: 'Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>',
 			},
 			{
 				displayName: 'Title',
@@ -389,25 +434,12 @@ export class Esignly implements INodeType {
 						name: 'recipientValues',
 						values: [
 							{
-								displayName: 'Name',
-								name: 'name',
-								type: 'string',
-								default: '',
-								required: true,
-							},
-							{
 								displayName: 'Email',
 								name: 'email',
 								type: 'string',
+								placeholder: 'name@email.com',
 								default: '',
 								required: true,
-							},
-							{
-								displayName: 'Role',
-								name: 'role',
-								type: 'string',
-								default: '',
-								description: 'Optional role for the signer (e.g. Signer 1)',
 							},
 							{
 								displayName: 'Kind',
@@ -421,6 +453,13 @@ export class Esignly implements INodeType {
 								},
 							},
 							{
+								displayName: 'Name',
+								name: 'name',
+								type: 'string',
+								default: '',
+								required: true,
+							},
+							{
 								displayName: 'Private Message',
 								name: 'private_message',
 								type: 'string',
@@ -431,14 +470,22 @@ export class Esignly implements INodeType {
 									},
 								},
 							},
+							{
+								displayName: 'Role',
+								name: 'role',
+								type: 'string',
+								default: '',
+								description: 'Optional role for the signer (e.g. Signer 1)',
+							},
 						],
 					},
 				],
 			},
 			{
-				displayName: 'Recipients (JSON)',
+				displayName: 'Recipients JSON',
 				name: 'recipients',
-				type: 'json',
+				type: 'string',
+				typeOptions: { rows: 4 },
 				default: '[]',
 				displayOptions: {
 					show: {
@@ -447,7 +494,7 @@ export class Esignly implements INodeType {
 						recipientInputMode: ['json'],
 					},
 				},
-				description: 'Array of recipients for the signing request',
+				description: 'JSON array string of recipients for the signing request',
 			},
 			{
 				displayName: 'Field Input Mode',
@@ -486,49 +533,6 @@ export class Esignly implements INodeType {
 						name: 'fieldValues',
 						values: [
 							{
-								displayName: 'Type',
-								name: 'type',
-								type: 'options',
-								options: [
-									{ name: 'Signature', value: 'signature' },
-									{ name: 'Initials', value: 'initials' },
-									{ name: 'Text Field', value: 'text' },
-									{ name: 'Date Signed', value: 'date' },
-									{ name: 'Checkbox', value: 'checkbox' },
-									{ name: 'Dropdown', value: 'dropdown' },
-									{ name: 'Radio Buttons', value: 'radio' },
-									{ name: 'Stamp', value: 'stamp' },
-								],
-								default: 'signature',
-								required: true,
-							},
-							{
-								displayName: 'Option 1',
-								name: 'option1',
-								type: 'string',
-								default: 'Option 1',
-								required: true,
-								displayOptions: {
-									show: {
-										type: ['dropdown', 'radio'],
-									},
-								},
-								description: 'First option (required)',
-							},
-							{
-								displayName: 'Option 2',
-								name: 'option2',
-								type: 'string',
-								default: 'Option 2',
-								required: true,
-								displayOptions: {
-									show: {
-										type: ['dropdown', 'radio'],
-									},
-								},
-								description: 'Second option (required)',
-							},
-							{
 								displayName: 'Additional Options',
 								name: 'additionalOptionsUi',
 								placeholder: 'Add Option',
@@ -561,12 +565,10 @@ export class Esignly implements INodeType {
 								],
 							},
 							{
-								displayName: 'Recipient Index',
-								name: 'recipient_index',
+								displayName: 'Height',
+								name: 'height',
 								type: 'number',
-								default: 0,
-								required: true,
-								description: 'Index of the recipient (0-based) this field is for',
+								default: 50,
 							},
 							{
 								displayName: 'Label',
@@ -575,10 +577,30 @@ export class Esignly implements INodeType {
 								default: '',
 							},
 							{
-								displayName: 'Required',
-								name: 'required',
-								type: 'boolean',
-								default: true,
+								displayName: 'Option 1',
+								name: 'option1',
+								type: 'string',
+								default: 'Option 1',
+								required: true,
+								displayOptions: {
+									show: {
+										type: ['dropdown', 'radio'],
+									},
+								},
+								description: 'First option (required)',
+							},
+							{
+								displayName: 'Option 2',
+								name: 'option2',
+								type: 'string',
+								default: 'Option 2',
+								required: true,
+								displayOptions: {
+									show: {
+										type: ['dropdown', 'radio'],
+									},
+								},
+								description: 'Second option (required)',
 							},
 							{
 								displayName: 'Page Number',
@@ -586,6 +608,43 @@ export class Esignly implements INodeType {
 								type: 'number',
 								default: 1,
 								required: true,
+							},
+							{
+								displayName: 'Recipient Index',
+								name: 'recipient_index',
+								type: 'number',
+								default: 0,
+								required: true,
+								description: 'Index of the recipient (0-based) this field is for',
+							},
+							{
+								displayName: 'Required',
+								name: 'required',
+								type: 'boolean',
+								default: true,
+							},
+							{
+								displayName: 'Type',
+								name: 'type',
+								type: 'options',
+								options: [
+									{ name: 'Checkbox', value: 'checkbox' },
+									{ name: 'Date Signed', value: 'date' },
+									{ name: 'Dropdown', value: 'dropdown' },
+									{ name: 'Initials', value: 'initials' },
+									{ name: 'Radio Buttons', value: 'radio' },
+									{ name: 'Signature', value: 'signature' },
+									{ name: 'Stamp', value: 'stamp' },
+									{ name: 'Text Field', value: 'text' },
+								],
+								default: 'signature',
+								required: true,
+							},
+							{
+								displayName: 'Width',
+								name: 'width',
+								type: 'number',
+								default: 150,
 							},
 							{
 								displayName: 'X Position (Left)',
@@ -601,26 +660,15 @@ export class Esignly implements INodeType {
 								default: 100,
 								required: true,
 							},
-							{
-								displayName: 'Width',
-								name: 'width',
-								type: 'number',
-								default: 150,
-							},
-							{
-								displayName: 'Height',
-								name: 'height',
-								type: 'number',
-								default: 50,
-							},
 						],
 					},
 				],
 			},
 			{
-				displayName: 'Fields (JSON)',
+				displayName: 'Fields JSON',
 				name: 'fields',
-				type: 'json',
+				type: 'string',
+				typeOptions: { rows: 4 },
 				default: '[]',
 				displayOptions: {
 					show: {
@@ -629,7 +677,7 @@ export class Esignly implements INodeType {
 						fieldInputMode: ['json'],
 					},
 				},
-				description: 'Array of sign fields',
+				description: 'JSON array string of sign fields',
 			},
 			{
 				displayName: 'Polling Timeout (Seconds)',
@@ -640,13 +688,10 @@ export class Esignly implements INodeType {
 					show: {
 						resource: ['signingRequest'],
 						operation: ['create'],
-						sendBinaryData: [true],
 					},
 				},
 				description: 'Maximum time to wait for document conversion before failing',
 			},
-			
-			// For GET specific resources
 			{
 				displayName: 'Assignment Key',
 				name: 'assignmentKey',
@@ -685,67 +730,59 @@ export class Esignly implements INodeType {
 				const resource = this.getNodeParameter('resource', i) as string;
 				const operation = this.getNodeParameter('operation', i) as string;
 
-				const credentials = await this.getCredentials('esignlyModernApi');
-				let baseUrl = (credentials?.baseUrl as string || 'https://acc.esignly.com');
-				if (baseUrl.endsWith('/')) {
-					baseUrl = baseUrl.slice(0, -1);
-				}
-				
-				let options: any = { 
+				const options: IHttpRequestOptions = {
+					url: `${BASE_URL}/api/v1/api/signing-requests`,
 					json: true,
 					headers: {
-						'Accept': 'application/json',
-						'Content-Type': 'application/json'
-					}
-				};
-				
-				const parseJson = (paramName: string) => {
-					try {
-						const val = this.getNodeParameter(paramName, i, '{}') as string;
-						if (val && val.trim() !== '') return JSON.parse(val);
-					} catch(e) {}
-					return {};
+						Accept: 'application/json',
+						'Content-Type': 'application/json',
+					},
 				};
 
-				const getBodyWithApiKey = () => {
-					const body = parseJson('body');
-					// Inject the API key into the body payload as shown in the curl
-					body.api_key = credentials?.apiKey;
-					return body;
+				const parseJson = (paramName: string): IDataObject => {
+					try {
+						const val = this.getNodeParameter(paramName, i, '{}') as string;
+						if (val && val.trim() !== '') {
+							return JSON.parse(val) as IDataObject;
+						}
+					} catch {
+						return {};
+					}
+					return {};
 				};
 
 				if (resource === 'apiKey') {
 					options.method = 'POST';
-					options.url = baseUrl + '/api/v1/api/preflight';
-					options.body = getBodyWithApiKey();
+					options.url = `${BASE_URL}/api/v1/api/preflight`;
+					options.body = parseJson('body');
 				} else if (resource === 'signingRequest') {
 					if (operation === 'get') {
 						options.method = 'GET';
-						const assignmentKey = sanitizeIdentifier(this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key');
-						options.url = `${baseUrl}/api/v1/api/signing-requests/${assignmentKey}`;
+						const assignmentKey = sanitizeIdentifier(this.getNode(), this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key', i);
+						options.url = `${BASE_URL}/api/v1/api/signing-requests/${assignmentKey}`;
 					} else if (operation === 'download') {
 						options.method = 'GET';
-						const assignmentKey = sanitizeIdentifier(this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key');
-						options.url = `${baseUrl}/api/v1/api/signing-requests/${assignmentKey}/document`;
-						options.encoding = null; // Important to receive binary buffer
-						options.resolveWithFullResponse = true; // To read content-disposition
+						const assignmentKey = sanitizeIdentifier(this.getNode(), this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key', i);
+						options.url = `${BASE_URL}/api/v1/api/signing-requests/${assignmentKey}/document`;
+						options.encoding = 'arraybuffer';
+						options.returnFullResponse = true;
 					} else if (operation === 'list') {
 						options.method = 'GET';
-						options.url = `${baseUrl}/api/v1/api/signing-requests`;
+						options.url = `${BASE_URL}/api/v1/api/signing-requests`;
 					} else if (operation === 'create' || operation === 'createFromTemplate') {
-						let recipientsParsed: any[] = [];
+						let recipientsParsed: IRecipientInput[] = [];
 						const recipientInputMode = this.getNodeParameter('recipientInputMode', i, 'ui') as string;
 						if (recipientInputMode === 'ui') {
-							const recipientsUi = this.getNodeParameter('recipientsUi', i, {}) as any;
+							const recipientsUi = this.getNodeParameter('recipientsUi', i, {}) as { recipientValues?: IRecipientInput[] };
 							if (recipientsUi?.recipientValues) {
-								recipientsParsed = recipientsUi.recipientValues.map((r: any) => {
+								recipientsParsed = recipientsUi.recipientValues.map((r) => {
 									if (!r.email) {
 										throw new NodeOperationError(this.getNode(), 'Recipient email is required.', { itemIndex: i });
 									}
 									if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$/.test(r.email)) {
 										throw new NodeOperationError(this.getNode(), 'Invalid recipient email address.', { itemIndex: i });
 									}
-									const rec: any = { name: r.name, email: r.email };
+									const rec: IRecipientInput = { name: r.name, email: r.email };
 									if (r.role) rec.role = r.role;
 									if (r.kind) rec.kind = r.kind;
 									if (r.private_message) rec.private_message = r.private_message;
@@ -753,28 +790,32 @@ export class Esignly implements INodeType {
 								});
 							}
 						} else {
-							let rawRecipients = this.getNodeParameter('recipients', i, '[]') as string | object;
+							const rawRecipients = this.getNodeParameter('recipients', i, '[]') as string | IRecipientInput[];
 							if (typeof rawRecipients === 'string') {
-								try { recipientsParsed = JSON.parse(rawRecipients); } catch(e) { recipientsParsed = []; }
+								try {
+									recipientsParsed = JSON.parse(rawRecipients) as IRecipientInput[];
+								} catch {
+									recipientsParsed = [];
+								}
 							} else {
-								recipientsParsed = rawRecipients as any[];
+								recipientsParsed = rawRecipients;
 							}
 						}
 
-						let fieldsParsed: any[] = [];
+						let fieldsParsed: IDataObject[] = [];
 						const fieldInputMode = this.getNodeParameter('fieldInputMode', i, 'ui') as string;
 						if (fieldInputMode === 'ui') {
-							const fieldsUi = this.getNodeParameter('fieldsUi', i, {}) as any;
+							const fieldsUi = this.getNodeParameter('fieldsUi', i, {}) as { fieldValues?: IFieldInput[] };
 							if (fieldsUi?.fieldValues) {
-								fieldsParsed = fieldsUi.fieldValues.map((fld: any) => {
-									const fieldItem: any = {
-										type: fld.type === 'initial' ? 'initials' : (fld.type || 'signature'),
-										page: parseInt(fld.page, 10) || 1,
-										recipient_index: parseInt(fld.recipient_index, 10) || 0,
-										top: parseInt(fld.top, 10) || 100,
-										left: parseInt(fld.left, 10) || 100,
-										width: parseInt(fld.width, 10) || 150,
-										height: parseInt(fld.height, 10) || 50,
+								fieldsParsed = fieldsUi.fieldValues.map((fld) => {
+									const fieldItem: IDataObject = {
+										type: fld.type === 'initial' ? 'initials' : fld.type || 'signature',
+										page: parseInt(String(fld.page ?? 1), 10) || 1,
+										recipient_index: parseInt(String(fld.recipient_index ?? 0), 10) || 0,
+										top: parseInt(String(fld.top ?? 100), 10) || 100,
+										left: parseInt(String(fld.left ?? 100), 10) || 100,
+										width: parseInt(String(fld.width ?? 150), 10) || 150,
+										height: parseInt(String(fld.height ?? 50), 10) || 50,
 										required: fld.required !== undefined ? fld.required : true,
 									};
 									if (fld.label) {
@@ -787,44 +828,42 @@ export class Esignly implements INodeType {
 
 									if (fld.type === 'dropdown' || fld.type === 'radio') {
 										let optTexts: string[] = [];
-
-										// 1. Mandatory Option 1 and Option 2
 										const o1 = (fld.option1 !== undefined && fld.option1 !== null ? String(fld.option1) : '').trim();
 										const o2 = (fld.option2 !== undefined && fld.option2 !== null ? String(fld.option2) : '').trim();
-
 										if (o1) optTexts.push(o1);
 										if (o2) optTexts.push(o2);
 
-										// 2. Additional options from fixedCollection
-										if (fld.additionalOptionsUi?.optionValues && Array.isArray(fld.additionalOptionsUi.optionValues)) {
+										if (Array.isArray(fld.additionalOptionsUi?.optionValues)) {
 											for (const optItem of fld.additionalOptionsUi.optionValues) {
-												const val = (optItem && typeof optItem === 'object' ? (optItem.text || '') : String(optItem)).trim();
+												const val = (optItem && typeof optItem === 'object' ? optItem.text || '' : String(optItem)).trim();
 												if (val) optTexts.push(val);
 											}
 										}
 
-										// 3. Fallback support for legacy formats (optionsUi or comma-separated options string)
 										if (optTexts.length === 0) {
-											if (fld.optionsUi?.optionValues && Array.isArray(fld.optionsUi.optionValues)) {
+											if (Array.isArray(fld.optionsUi?.optionValues)) {
 												optTexts = fld.optionsUi.optionValues
-													.map((o: any) => (o && typeof o === 'object' ? (o.text || '') : String(o)))
-													.map((s: string) => s.trim())
-													.filter((s: string) => s.length > 0);
+													.map((o) => (o && typeof o === 'object' ? o.text || '' : String(o)))
+													.map((s) => s.trim())
+													.filter((s) => s.length > 0);
 											} else if (typeof fld.options === 'string') {
-												optTexts = fld.options.split(',').map((s: string) => s.trim()).filter((s: string) => s.length > 0);
+												optTexts = fld.options
+													.split(',')
+													.map((s) => s.trim())
+													.filter((s) => s.length > 0);
 											} else if (Array.isArray(fld.options)) {
 												optTexts = fld.options
-													.map((o: any) => (typeof o === 'string' ? o : o.text || o.value || ''))
-													.map((s: string) => s.trim())
-													.filter((s: string) => s.length > 0);
+													.map((o) => (typeof o === 'string' ? o : o.text || o.value || ''))
+													.map((s) => s.trim())
+													.filter((s) => s.length > 0);
 											}
 										}
 
 										if (optTexts.length < 2) {
 											throw new NodeOperationError(
 												this.getNode(),
-												`Field "${fieldItem.label || fld.type}" (${fld.type === 'dropdown' ? 'Dropdown' : 'Radio Buttons'}) must have at least 2 options (Option 1 and Option 2 cannot be removed).`,
-												{ itemIndex: i }
+												`Field "${String(fieldItem.label || fld.type)}" (${fld.type === 'dropdown' ? 'Dropdown' : 'Radio Buttons'}) must have at least 2 options (Option 1 and Option 2 cannot be removed).`,
+												{ itemIndex: i },
 											);
 										}
 
@@ -841,115 +880,62 @@ export class Esignly implements INodeType {
 								});
 							}
 						} else {
-							let rawFields = this.getNodeParameter('fields', i, '[]') as string | object;
+							const rawFields = this.getNodeParameter('fields', i, '[]') as string | IDataObject[];
 							if (typeof rawFields === 'string') {
-								try { fieldsParsed = JSON.parse(rawFields); } catch(e) { fieldsParsed = []; }
+								try {
+									fieldsParsed = JSON.parse(rawFields) as IDataObject[];
+								} catch {
+									fieldsParsed = [];
+								}
 							} else {
-								fieldsParsed = rawFields as any[];
+								fieldsParsed = rawFields;
 							}
 						}
 
 						if (operation === 'create') {
-							let documentSource = 'filePath';
-							try {
-								documentSource = this.getNodeParameter('documentSource', i, 'filePath') as string;
-							} catch (e) {
-								try {
-									const legacySend = this.getNodeParameter('sendBinaryData', i, false) as boolean;
-									documentSource = legacySend ? 'binary' : 'filePath';
-								} catch (e2) {
-									documentSource = 'filePath';
-								}
-							}
-
-							let binaryDataBuffer: any;
+							const documentSource = this.getNodeParameter('documentSource', i, 'binary') as string;
+							let binaryDataBytes: Uint8Array;
 							let fileName = 'document.pdf';
 							let mimeType = 'application/pdf';
 
-							if (documentSource === 'filePath') {
-								const rawFilePath = this.getNodeParameter('filePath', i, '') as string;
-								if (!rawFilePath || !rawFilePath.trim()) {
-									throw new NodeOperationError(
-										this.getNode(),
-										'Please provide a valid "File Path" for the document to be signed.',
-										{ itemIndex: i }
-									);
-								}
-								const resolvedPath = path.resolve(rawFilePath.trim());
-								if (!fs.existsSync(resolvedPath)) {
-									throw new NodeOperationError(
-										this.getNode(),
-										`File not found at path "${rawFilePath}". Please check the file path.`,
-										{ itemIndex: i }
-									);
-								}
-								const stat = fs.statSync(resolvedPath);
-								if (!stat.isFile()) {
-									throw new NodeOperationError(
-										this.getNode(),
-										`Specified path "${rawFilePath}" is not a valid file.`,
-										{ itemIndex: i }
-									);
-								}
-								if (stat.size > MAX_DOCUMENT_FILE_SIZE) {
-									throw new NodeOperationError(
-										this.getNode(),
-										`File size (${(stat.size / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed limit of 25 MB.`,
-										{ itemIndex: i }
-									);
-								}
-								binaryDataBuffer = fs.readFileSync(resolvedPath);
-								fileName = path.basename(resolvedPath) || 'document.pdf';
-							} else if (documentSource === 'url') {
+							if (documentSource === 'url') {
 								const rawFileUrl = this.getNodeParameter('fileUrl', i, '') as string;
-								let fileUrl = '';
-								try {
-									fileUrl = validateDocumentUrl(rawFileUrl);
-								} catch (err: any) {
-									throw new NodeOperationError(this.getNode(), err.message, { itemIndex: i });
-								}
-								const resp = await this.helpers.httpRequest({
+								const fileUrl = validateDocumentUrl(this.getNode(), rawFileUrl, i);
+								const resp = (await this.helpers.httpRequest({
 									method: 'GET',
 									url: fileUrl,
 									encoding: 'arraybuffer',
-								});
-								binaryDataBuffer = Buffer.from(resp);
-								if (binaryDataBuffer.length > MAX_DOCUMENT_FILE_SIZE) {
+								})) as ArrayBuffer | Uint8Array;
+								binaryDataBytes = resp instanceof ArrayBuffer ? new Uint8Array(resp) : resp;
+								if (binaryDataBytes.byteLength > MAX_DOCUMENT_FILE_SIZE) {
 									throw new NodeOperationError(
 										this.getNode(),
-										`Downloaded document (${(binaryDataBuffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed limit of 25 MB.`,
-										{ itemIndex: i }
+										`Downloaded document (${(binaryDataBytes.byteLength / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed limit of 25 MB.`,
+										{ itemIndex: i },
 									);
 								}
-								try {
-									const urlClean = fileUrl.split('?')[0].split('#')[0];
-									fileName = path.basename(urlClean) || 'document.pdf';
-								} catch (e) {
-									fileName = 'document.pdf';
-								}
+								fileName = fileNameFromUrl(fileUrl);
 							} else {
 								const binaryPropertyName = this.getNodeParameter('binaryPropertyName', i, 'data') as string;
 								try {
 									const itemBinaryData = this.helpers.assertBinaryData(i, binaryPropertyName);
-									binaryDataBuffer = await this.helpers.getBinaryDataBuffer(i, binaryPropertyName);
-									if (binaryDataBuffer.length > MAX_DOCUMENT_FILE_SIZE) {
+									const buf = await this.helpers.getBinaryDataBuffer(i, binaryPropertyName);
+									if (buf.length > MAX_DOCUMENT_FILE_SIZE) {
 										throw new NodeOperationError(
 											this.getNode(),
-											`Document size (${(binaryDataBuffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed limit of 25 MB.`,
-											{ itemIndex: i }
+											`Document size (${(buf.length / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed limit of 25 MB.`,
+											{ itemIndex: i },
 										);
 									}
+									binaryDataBytes = buf;
 									fileName = itemBinaryData.fileName || 'document.pdf';
 									mimeType = itemBinaryData.mimeType || 'application/pdf';
-								} catch (err: any) {
-									if (err instanceof NodeOperationError) throw err;
-									throw new NodeOperationError(
-										this.getNode(),
-										`No binary file data found in property "${binaryPropertyName}". ` +
-										`To provide a file directly, change "Document Source" to "Local File Path", ` +
-										`or add a "Read/Write Files from Disk" node before this node.`,
-										{ itemIndex: i }
-									);
+								} catch (err) {
+									const msg =
+										err instanceof NodeOperationError
+											? err.message
+											: `No binary file data found in property "${binaryPropertyName}". Add a "Read/Write Files from Disk" or HTTP Request node returning binary data before this node, or switch Document Source to "File URL".`;
+									throw new NodeOperationError(this.getNode(), msg, { itemIndex: i });
 								}
 							}
 
@@ -960,114 +946,101 @@ export class Esignly implements INodeType {
 							const pollingTimeout = this.getNodeParameter('pollingTimeout', i, 60) as number;
 							const title = this.getNodeParameter('title', i, '') as string;
 							const message = this.getNodeParameter('message', i, '') as string;
-							let recipients = recipientsParsed;
-							let fields = fieldsParsed;
+							const recipients = recipientsParsed;
+							const fields = fieldsParsed;
 
-							const formData: any = {
-								document: {
-									value: binaryDataBuffer,
-									options: {
-										filename: fileName,
-										contentType: mimeType,
-									},
-								},
-								title,
-							};
+							const uploadBody = new FormData();
+							uploadBody.append(
+								'document',
+								new Blob([binaryDataBytes], { type: mimeType }),
+								fileName,
+							);
+							uploadBody.append('title', title);
+							if (message) uploadBody.append('message', message);
+							uploadBody.append('recipients', JSON.stringify(recipients));
+							uploadBody.append('fields', JSON.stringify(fields));
 
-							if (message) formData.message = message;
-
-							if (typeof recipients === 'object') {
-								formData.recipients = JSON.stringify(recipients);
-							} else {
-								formData.recipients = recipients;
-							}
-
-							if (typeof fields === 'object') {
-								formData.fields = JSON.stringify(fields);
-							} else {
-								formData.fields = fields;
-							}
-
-							let uploadOptions: any = {
+							const uploadOptions: IHttpRequestOptions = {
 								method: 'POST',
-								url: `${baseUrl}/api/v1/api/signing-requests`,
+								url: `${BASE_URL}/api/v1/api/signing-requests`,
 								headers: {
 									'Idempotency-Key': idempotencyKey,
 								},
-								formData,
+								body: uploadBody,
 								json: true,
 							};
 
-							const uploadResponse = await this.helpers.requestWithAuthentication.call(
+							const uploadResponse = (await this.helpers.httpRequestWithAuthentication.call(
 								this,
 								'esignlyModernApi',
 								uploadOptions,
-							);
+							)) as {
+								status_url?: string;
+								document_key?: string;
+								document_conversion?: { status_url?: string; document_key?: string };
+							};
 
-							let statusUrl = uploadResponse.status_url;
-							if (!statusUrl && uploadResponse.document_conversion) {
-								statusUrl = uploadResponse.document_conversion.status_url;
-							}
-
-							let documentKey = uploadResponse.document_key;
-							if (!documentKey && uploadResponse.document_conversion) {
-								documentKey = uploadResponse.document_conversion.document_key;
-							}
+							let statusUrl = uploadResponse.status_url || uploadResponse.document_conversion?.status_url;
+							const documentKey = uploadResponse.document_key || uploadResponse.document_conversion?.document_key;
 
 							if (!statusUrl || !documentKey) {
-								throw new Error(`Step 1 failed: Missing keys in response. Response: ${JSON.stringify(uploadResponse)}`);
+								throw new NodeOperationError(
+									this.getNode(),
+									`Step 1 failed: Missing keys in response. Response: ${JSON.stringify(uploadResponse)}`,
+									{ itemIndex: i },
+								);
 							}
 
-							if (statusUrl && statusUrl.startsWith('/')) {
-								statusUrl = `${baseUrl}${statusUrl}`;
+							if (statusUrl.startsWith('/')) {
+								statusUrl = `${BASE_URL}${statusUrl}`;
 							}
 
 							let isSuccess = false;
 							const startTime = Date.now();
 							while (!isSuccess) {
 								if (Date.now() - startTime > pollingTimeout * 1000) {
-									throw new Error(`Polling timeout reached after ${pollingTimeout} seconds.`);
+									throw new NodeOperationError(
+										this.getNode(),
+										`Polling timeout reached after ${pollingTimeout} seconds.`,
+										{ itemIndex: i },
+									);
 								}
-								// @ts-ignore
-								await new Promise(resolve => setTimeout(resolve, 5000));
+								await sleep(5000);
 
-								const pollOptions: any = {
-									method: 'GET',
-									url: statusUrl,
-									json: true,
-								};
-								const pollResponse = await this.helpers.requestWithAuthentication.call(
+								const pollResponse = (await this.helpers.httpRequestWithAuthentication.call(
 									this,
 									'esignlyModernApi',
-									pollOptions,
-								);
+									{ method: 'GET', url: statusUrl, json: true },
+								)) as { document_conversion?: { status?: string } };
 
 								const status = pollResponse?.document_conversion?.status;
 								if (status === 'success') {
 									isSuccess = true;
 								} else if (status === 'failed') {
-									throw new Error('Document conversion failed on server.');
+									throw new NodeOperationError(this.getNode(), 'Document conversion failed on server.', {
+										itemIndex: i,
+									});
 								}
 							}
 
-							delete formData.document;
-							formData.document_key = documentKey;
+							const finalizeBody = new FormData();
+							finalizeBody.append('title', title);
+							if (message) finalizeBody.append('message', message);
+							finalizeBody.append('recipients', JSON.stringify(recipients));
+							finalizeBody.append('fields', JSON.stringify(fields));
+							finalizeBody.append('document_key', documentKey);
 
-							const finalizeOptions: any = {
-								method: 'POST',
-								url: `${baseUrl}/api/v1/api/signing-requests`,
-								headers: {
-									'Idempotency-Key': idempotencyKey,
-								},
-								formData,
-								json: true,
-							};
-
-							const finalizeResponse = await this.helpers.requestWithAuthentication.call(
+							const finalizeResponse = (await this.helpers.httpRequestWithAuthentication.call(
 								this,
 								'esignlyModernApi',
-								finalizeOptions,
-							);
+								{
+									method: 'POST',
+									url: `${BASE_URL}/api/v1/api/signing-requests`,
+									headers: { 'Idempotency-Key': idempotencyKey },
+									body: finalizeBody,
+									json: true,
+								},
+							)) as IDataObject;
 
 							const executionData = this.helpers.constructExecutionMetaData(
 								this.helpers.returnJsonArray([finalizeResponse]),
@@ -1084,24 +1057,25 @@ export class Esignly implements INodeType {
 							let idempotencyKey = this.getNodeParameter('idempotencyKey', i, '') as string;
 							if (!idempotencyKey) idempotencyKey = generateUUID();
 
-							let recipients: any[] = [];
+							let recipients: IRecipientInput[] = [];
 							try {
-								const templateRolesParam = this.getNodeParameter('templateRoles', i, {}) as any;
-								const roleValues = (templateRolesParam && typeof templateRolesParam === 'object' && 'value' in templateRolesParam)
-									? templateRolesParam.value
-									: templateRolesParam;
+								const templateRolesParam = this.getNodeParameter('templateRoles', i, {}) as {
+									value?: IDataObject;
+								} & IDataObject;
+								const roleValues =
+									templateRolesParam && typeof templateRolesParam === 'object' && 'value' in templateRolesParam
+										? templateRolesParam.value
+										: templateRolesParam;
 
 								if (roleValues && typeof roleValues === 'object') {
-									const roleMap: { [role: string]: { name?: string; email?: string } } = {};
+									const roleMap: Record<string, { name?: string; email?: string }> = {};
 									for (const [key, val] of Object.entries(roleValues)) {
 										if (val !== undefined && val !== null && String(val).trim() !== '') {
 											const parts = key.split('___');
 											if (parts.length === 3 && parts[0] === 'role') {
 												const roleName = decodeURIComponent(parts[1]);
 												const field = parts[2];
-												if (!roleMap[roleName]) {
-													roleMap[roleName] = {};
-												}
+												if (!roleMap[roleName]) roleMap[roleName] = {};
 												if (field === 'name') roleMap[roleName].name = String(val).trim();
 												if (field === 'email') roleMap[roleName].email = String(val).trim();
 											}
@@ -1111,7 +1085,11 @@ export class Esignly implements INodeType {
 									for (const [roleName, data] of Object.entries(roleMap)) {
 										if (data.email) {
 											if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$/.test(data.email)) {
-												throw new NodeOperationError(this.getNode(), `Invalid email address "${data.email}" for role "${roleName}".`, { itemIndex: i });
+												throw new NodeOperationError(
+													this.getNode(),
+													`Invalid email address "${data.email}" for role "${roleName}".`,
+													{ itemIndex: i },
+												);
 											}
 											recipients.push({
 												role: roleName,
@@ -1121,11 +1099,11 @@ export class Esignly implements INodeType {
 										}
 									}
 								}
-							} catch (e: any) {
-								if (e instanceof NodeOperationError) throw e;
+							} catch (e) {
+								const msg = e instanceof Error ? e.message : 'Invalid role mapping.';
+								throw new NodeOperationError(this.getNode(), msg, { itemIndex: i });
 							}
 
-							// Fallback to recipientsParsed if templateRoles was not provided
 							if (recipients.length === 0 && recipientsParsed.length > 0) {
 								recipients = recipientsParsed;
 							}
@@ -1134,21 +1112,21 @@ export class Esignly implements INodeType {
 								throw new NodeOperationError(
 									this.getNode(),
 									'Please provide recipient details (Name and Email) for the roles defined in the template.',
-									{ itemIndex: i }
+									{ itemIndex: i },
 								);
 							}
 
 							options.method = 'POST';
-							options.url = `${baseUrl}/api/v1/api/signing-requests/from-template`;
+							options.url = `${BASE_URL}/api/v1/api/signing-requests/from-template`;
 							options.headers = {
 								...(options.headers || {}),
 								'Idempotency-Key': idempotencyKey,
 							};
-							
-							const body: any = {
+
+							const body: IDataObject = {
 								template_key: templateKey,
 								chain,
-								recipients,
+								recipients: recipients as unknown as IDataObject[],
 							};
 							if (title) body.title = title;
 							if (message) body.message = message;
@@ -1157,115 +1135,134 @@ export class Esignly implements INodeType {
 						}
 					} else if (operation === 'cancel') {
 						options.method = 'POST';
-						const assignmentKey = sanitizeIdentifier(this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key');
-						options.url = `${baseUrl}/api/v1/api/signing-requests/${assignmentKey}/cancel`;
-						options.body = getBodyWithApiKey();
+						const assignmentKey = sanitizeIdentifier(this.getNode(), this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key', i);
+						options.url = `${BASE_URL}/api/v1/api/signing-requests/${assignmentKey}/cancel`;
+						options.body = parseJson('body');
 					} else if (operation === 'delete') {
 						options.method = 'DELETE';
-						const assignmentKey = sanitizeIdentifier(this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key');
-						options.url = `${baseUrl}/api/v1/api/signing-requests/${assignmentKey}`;
+						const assignmentKey = sanitizeIdentifier(this.getNode(), this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key', i);
+						options.url = `${BASE_URL}/api/v1/api/signing-requests/${assignmentKey}`;
 					} else if (operation === 'updateRecipientEmail') {
 						options.method = 'PATCH';
-						const assignmentKey = sanitizeIdentifier(this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key');
+						const assignmentKey = sanitizeIdentifier(this.getNode(), this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key', i);
 						const old_email = this.getNodeParameter('oldEmail', i) as string;
 						const new_email = this.getNodeParameter('newEmail', i) as string;
-						options.url = `${baseUrl}/api/v1/api/signing-requests/${assignmentKey}/recipients/email`;
-						options.body = {
-							old_email,
-							new_email,
-						};
+						options.url = `${BASE_URL}/api/v1/api/signing-requests/${assignmentKey}/recipients/email`;
+						options.body = { old_email, new_email };
 					}
 				} else if (resource === 'template') {
 					options.method = 'GET';
 					if (operation === 'get') {
-						const templateKey = sanitizeIdentifier(this.getNodeParameter('templateKey', i) as string, 'Template Key');
-						options.url = `${baseUrl}/api/v1/api/templates/${templateKey}`;
+						const templateKey = sanitizeIdentifier(this.getNode(), this.getNodeParameter('templateKey', i) as string, 'Template Key', i);
+						options.url = `${BASE_URL}/api/v1/api/templates/${templateKey}`;
 					} else {
-						options.url = `${baseUrl}/api/v1/api/templates`;
+						options.url = `${BASE_URL}/api/v1/api/templates`;
 					}
 				}
 
-				const responseData = await this.helpers.requestWithAuthentication.call(
+				const responseData = await this.helpers.httpRequestWithAuthentication.call(
 					this,
 					'esignlyModernApi',
 					options,
 				);
 
-				let executionData;
-				
+				let executionData: INodeExecutionData[];
+
 				if (resource === 'signingRequest' && operation === 'download') {
-					const headerDisposition = responseData.headers['content-disposition'] || '';
+					const fullResp = responseData as { headers?: Record<string, string>; body: Uint8Array };
+					const headerDisposition = fullResp.headers?.['content-disposition'] || '';
 					let fileName = 'document.pdf';
 					const match = headerDisposition.match(/filename="?([^"]+)"?/);
 					if (match) {
 						fileName = match[1];
 					}
-					const binaryData = await this.helpers.prepareBinaryData(responseData.body, fileName);
+					const binaryData = await this.helpers.prepareBinaryData(Buffer.from(fullResp.body), fileName);
 					executionData = this.helpers.constructExecutionMetaData(
-						[{
-							json: { success: true },
-							binary: { data: binaryData },
-						}],
+						[
+							{
+								json: { success: true },
+								binary: { data: binaryData },
+							},
+						],
 						{ itemData: { item: i } },
 					);
 				} else {
 					executionData = this.helpers.constructExecutionMetaData(
-						this.helpers.returnJsonArray([responseData]),
+						this.helpers.returnJsonArray([responseData as IDataObject]),
 						{ itemData: { item: i } },
 					);
 				}
-				
+
 				returnData.push(...executionData);
-				
-			} catch (error: any) {
+			} catch (rawError: unknown) {
+				if (rawError instanceof NodeOperationError) {
+					if (this.continueOnFail()) {
+						returnData.push({ json: { error: rawError.message }, pairedItem: { item: i } });
+						continue;
+					}
+					throw new NodeOperationError(this.getNode(), rawError.message, { itemIndex: i });
+				}
+				if (rawError instanceof NodeApiError) {
+					if (this.continueOnFail()) {
+						returnData.push({ json: { error: rawError.message }, pairedItem: { item: i } });
+						continue;
+					}
+					throw new NodeApiError(this.getNode(), rawError as unknown as JsonObject, {
+						message: rawError.message,
+						itemIndex: i,
+					});
+				}
+
+				const error = rawError as IHttpErrorLike;
+				const baseMessage = error?.message || 'Unknown error';
 				if (this.continueOnFail()) {
-					returnData.push({ json: { error: error.message } });
+					returnData.push({ json: { error: baseMessage }, pairedItem: { item: i } });
 					continue;
 				}
-				
-				if (error.response) {
-					// It's an API error
-					let apiMessage = error.message;
-					const body = error.response.body;
-					let apiCode = error.statusCode || error.response.statusCode;
-					
-					// Try parsing different formats
+
+				if (error?.response) {
+					let apiMessage = baseMessage;
+					const body = error.response.body as IDataObject | string | undefined;
+					let apiCode: string | number | undefined = error.statusCode || error.response.statusCode;
+
 					if (body && typeof body === 'object') {
-						if (body.error?.message) {
-							apiMessage = `eSignly API Error: ${body.error.message}`;
-							apiCode = body.error.code || apiCode;
+						const nestedErr = body.error as IDataObject | undefined;
+						if (nestedErr?.message) {
+							apiMessage = `eSignly API Error: ${String(nestedErr.message)}`;
+							apiCode = (nestedErr.code as string | number) || apiCode;
 						} else if (body.message) {
-							apiMessage = `eSignly API Error: ${body.message}`;
-							apiCode = body.code || apiCode;
+							apiMessage = `eSignly API Error: ${String(body.message)}`;
+							apiCode = (body.code as string | number) || apiCode;
 						} else {
 							apiMessage = `eSignly API Error: ${JSON.stringify(body)}`;
 						}
 					} else if (typeof body === 'string' && body.trim() !== '') {
 						apiMessage = `eSignly API Error: ${body}`;
 					}
-					
-					// Handle specific auth cases
+
 					if (apiCode === 401) {
-						apiMessage = `eSignly authentication failed: ${body?.error?.message || body?.message || 'Invalid API key.'}`;
+						const authDetail =
+							body && typeof body === 'object'
+								? String((body.error as IDataObject | undefined)?.message || body.message || 'Invalid API key.')
+								: 'Invalid API key.';
+						apiMessage = `eSignly authentication failed: ${authDetail}`;
 					}
 
-					// Create a JsonObject representation of the error
-					const errorObject = {
+					const errorObject: JsonObject = {
 						message: apiMessage,
-						code: apiCode,
-						body: body,
-						httpCode: error.statusCode || error.response.statusCode,
-						name: 'eSignlyError'
+						code: apiCode ?? null,
+						body: (body as JsonObject) ?? null,
+						httpCode: error.statusCode || error.response.statusCode || null,
+						name: 'eSignlyError',
 					};
 
-					throw new NodeApiError(this.getNode(), errorObject as any, { message: apiMessage, itemIndex: i });
+					throw new NodeApiError(this.getNode(), errorObject, { message: apiMessage, itemIndex: i });
 				}
-				
-				// Fallback for network timeouts, DNS failures, or local node config errors
-				const fallbackMessage = error.message?.includes('ENOTFOUND') 
+
+				const fallbackMessage = baseMessage.includes('ENOTFOUND')
 					? 'Unable to connect to eSignly API.'
-					: error.message;
-					
+					: baseMessage;
+
 				throw new NodeOperationError(this.getNode(), fallbackMessage, { itemIndex: i });
 			}
 		}
@@ -1277,28 +1274,20 @@ export class Esignly implements INodeType {
 		loadOptions: {
 			async getTemplates(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				try {
-					const credentials = await this.getCredentials('esignlyModernApi');
-					const baseUrl = ((credentials.baseUrl as string) || 'https://acc.esignly.com').replace(/\/+$/, '');
-					const apiKey = credentials.apiKey as string;
-
-					const response = await this.helpers.httpRequest({
+					const response = (await this.helpers.httpRequestWithAuthentication.call(this, 'esignlyModernApi', {
 						method: 'GET',
-						url: `${baseUrl}/api/v1/api/templates`,
-						headers: {
-							Authorization: `Bearer ${apiKey}`,
-							'X-Api-Key': apiKey,
-						},
+						url: `${BASE_URL}/api/v1/api/templates`,
 						json: true,
-					});
+					})) as { templates?: ITemplateRecord[] } | ITemplateRecord[];
 
-					const templates = response?.templates || (Array.isArray(response) ? response : []);
+					const templates = Array.isArray(response) ? response : response?.templates || [];
 					const returnData: INodePropertyOptions[] = [];
 
 					for (const t of templates) {
 						const name = t.title || t.name || t.template_key || 'Untitled Template';
-						const value = t.template_key || t.id;
+						const value = t.template_key || t.id || '';
 						const roleNames = Array.isArray(t.roles)
-							? t.roles.map((r: any) => r.name || r).join(', ')
+							? t.roles.map((r) => (typeof r === 'string' ? r : r.name || '')).filter(Boolean).join(', ')
 							: '';
 						const description = roleNames ? `Roles: ${roleNames}` : undefined;
 
@@ -1310,7 +1299,7 @@ export class Esignly implements INodeType {
 					}
 
 					return returnData;
-				} catch (error) {
+				} catch {
 					return [];
 				}
 			},
@@ -1319,8 +1308,12 @@ export class Esignly implements INodeType {
 			async getTemplateRoles(this: ILoadOptionsFunctions): Promise<ResourceMapperFields> {
 				let templateKey = '';
 				try {
-					templateKey = sanitizeIdentifier((this.getNodeParameter('templateKey', '') as string) || '', 'Template Key');
-				} catch (e) {
+					templateKey = sanitizeIdentifier(
+						this.getNode(),
+						(this.getNodeParameter('templateKey', '') as string) || '',
+						'Template Key',
+					);
+				} catch {
 					templateKey = '';
 				}
 
@@ -1329,29 +1322,26 @@ export class Esignly implements INodeType {
 				}
 
 				try {
-					const credentials = await this.getCredentials('esignlyModernApi');
-					const baseUrl = ((credentials.baseUrl as string) || 'https://acc.esignly.com').replace(/\/+$/, '');
-					const apiKey = credentials.apiKey as string;
-
-					const response = await this.helpers.httpRequest({
+					const response = (await this.helpers.httpRequestWithAuthentication.call(this, 'esignlyModernApi', {
 						method: 'GET',
-						url: `${baseUrl}/api/v1/api/templates/${templateKey}`,
-						headers: {
-							Authorization: `Bearer ${apiKey}`,
-							'X-Api-Key': apiKey,
-						},
+						url: `${BASE_URL}/api/v1/api/templates/${templateKey}`,
 						json: true,
-					});
+					})) as { template?: ITemplateRecord } | ITemplateRecord;
 
-					const template = response?.template || response;
+					const template = (response && 'template' in response && response.template
+						? response.template
+						: response) as ITemplateRecord;
 					const roles = Array.isArray(template?.roles)
 						? template.roles
-						: (Array.isArray(template?.signer_roles) ? template.signer_roles : []);
+						: Array.isArray(template?.signer_roles)
+							? template.signer_roles
+							: [];
 
 					const fields: ResourceMapperField[] = [];
 
 					for (const roleObj of roles) {
-						const roleName = typeof roleObj === 'string' ? roleObj : (roleObj.name || roleObj.role || 'Signer');
+						const roleName =
+							typeof roleObj === 'string' ? roleObj : roleObj.name || roleObj.role || 'Signer';
 						const safeRoleKey = encodeURIComponent(roleName);
 
 						fields.push({
@@ -1374,11 +1364,10 @@ export class Esignly implements INodeType {
 					}
 
 					return { fields };
-				} catch (error) {
+				} catch {
 					return { fields: [] };
 				}
 			},
 		},
 	};
 }
-
