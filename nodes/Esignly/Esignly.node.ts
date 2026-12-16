@@ -760,15 +760,39 @@ export class Esignly implements INodeType {
 				};
 
 				const parseJson = (paramName: string): IDataObject => {
-					try {
-						const val = this.getNodeParameter(paramName, i, '{}') as string;
-						if (val && val.trim() !== '') {
-							return JSON.parse(val) as IDataObject;
+					const val = this.getNodeParameter(paramName, i, '{}') as string | IDataObject;
+					if (typeof val === 'string') {
+						const trimmed = val.trim();
+						if (trimmed === '') {
+							return {};
 						}
-					} catch {
-						return {};
+						let parsed: unknown;
+						try {
+							parsed = JSON.parse(trimmed);
+						} catch (error) {
+							throw new NodeOperationError(
+								this.getNode(),
+								`Invalid JSON in "${paramName}": ${error instanceof Error ? error.message : String(error)}`,
+								{ itemIndex: i },
+							);
+						}
+						if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+							throw new NodeOperationError(
+								this.getNode(),
+								`Parameter "${paramName}" must be a valid JSON object.`,
+								{ itemIndex: i },
+							);
+						}
+						return parsed as IDataObject;
 					}
-					return {};
+					if (val && typeof val === 'object' && !Array.isArray(val)) {
+						return val;
+					}
+					throw new NodeOperationError(
+						this.getNode(),
+						`Parameter "${paramName}" must be a valid JSON object.`,
+						{ itemIndex: i },
+					);
 				};
 
 				if (resource === 'apiKey') {
@@ -812,13 +836,35 @@ export class Esignly implements INodeType {
 						} else {
 							const rawRecipients = this.getNodeParameter('recipients', i, '[]') as string | IRecipientInput[];
 							if (typeof rawRecipients === 'string') {
-								try {
-									recipientsParsed = JSON.parse(rawRecipients) as IRecipientInput[];
-								} catch {
-									recipientsParsed = [];
+								const trimmed = rawRecipients.trim();
+								if (trimmed !== '') {
+									let parsed: unknown;
+									try {
+										parsed = JSON.parse(trimmed);
+									} catch (error) {
+										throw new NodeOperationError(
+											this.getNode(),
+											`Invalid JSON in "Recipients JSON": ${error instanceof Error ? error.message : String(error)}`,
+											{ itemIndex: i },
+										);
+									}
+									if (!Array.isArray(parsed)) {
+										throw new NodeOperationError(
+											this.getNode(),
+											'Parameter "Recipients JSON" must be a valid JSON array.',
+											{ itemIndex: i },
+										);
+									}
+									recipientsParsed = parsed as IRecipientInput[];
 								}
-							} else {
+							} else if (Array.isArray(rawRecipients)) {
 								recipientsParsed = rawRecipients;
+							} else {
+								throw new NodeOperationError(
+									this.getNode(),
+									'Parameter "Recipients JSON" must be a valid JSON array.',
+									{ itemIndex: i },
+								);
 							}
 						}
 
@@ -902,13 +948,35 @@ export class Esignly implements INodeType {
 						} else {
 							const rawFields = this.getNodeParameter('fields', i, '[]') as string | IDataObject[];
 							if (typeof rawFields === 'string') {
-								try {
-									fieldsParsed = JSON.parse(rawFields) as IDataObject[];
-								} catch {
-									fieldsParsed = [];
+								const trimmed = rawFields.trim();
+								if (trimmed !== '') {
+									let parsed: unknown;
+									try {
+										parsed = JSON.parse(trimmed);
+									} catch (error) {
+										throw new NodeOperationError(
+											this.getNode(),
+											`Invalid JSON in "Fields JSON": ${error instanceof Error ? error.message : String(error)}`,
+											{ itemIndex: i },
+										);
+									}
+									if (!Array.isArray(parsed)) {
+										throw new NodeOperationError(
+											this.getNode(),
+											'Parameter "Fields JSON" must be a valid JSON array.',
+											{ itemIndex: i },
+										);
+									}
+									fieldsParsed = parsed as IDataObject[];
 								}
-							} else {
+							} else if (Array.isArray(rawFields)) {
 								fieldsParsed = rawFields;
+							} else {
+								throw new NodeOperationError(
+									this.getNode(),
+									'Parameter "Fields JSON" must be a valid JSON array.',
+									{ itemIndex: i },
+								);
 							}
 						}
 
@@ -1159,7 +1227,7 @@ export class Esignly implements INodeType {
 						options.method = 'POST';
 						const assignmentKey = sanitizeIdentifier(this.getNode(), this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key', i);
 						options.url = `${BASE_URL}/api/v1/api/signing-requests/${assignmentKey}/cancel`;
-						options.body = parseJson('body');
+						options.body = {};
 					} else if (operation === 'delete') {
 						options.method = 'DELETE';
 						const assignmentKey = sanitizeIdentifier(this.getNode(), this.getNodeParameter('assignmentKey', i) as string, 'Assignment Key', i);
@@ -1321,27 +1389,19 @@ export class Esignly implements INodeType {
 					}
 
 					return returnData;
-				} catch {
-					return [];
+				} catch (error) {
+					throw new NodeApiError(this.getNode(), error as JsonObject);
 				}
 			},
 		},
 		resourceMapping: {
 			async getTemplateRoles(this: ILoadOptionsFunctions): Promise<ResourceMapperFields> {
-				let templateKey = '';
-				try {
-					templateKey = sanitizeIdentifier(
-						this.getNode(),
-						(this.getNodeParameter('templateKey', '') as string) || '',
-						'Template Key',
-					);
-				} catch {
-					templateKey = '';
-				}
-
-				if (!templateKey) {
+				const rawTemplateKey = ((this.getNodeParameter('templateKey', '') as string) || '').trim();
+				if (!rawTemplateKey) {
 					return { fields: [] };
 				}
+
+				const templateKey = sanitizeIdentifier(this.getNode(), rawTemplateKey, 'Template Key');
 
 				try {
 					const response = (await this.helpers.httpRequestWithAuthentication.call(this, 'esignlyModernApi', {
@@ -1386,8 +1446,8 @@ export class Esignly implements INodeType {
 					}
 
 					return { fields };
-				} catch {
-					return { fields: [] };
+				} catch (error) {
+					throw new NodeApiError(this.getNode(), error as JsonObject);
 				}
 			},
 		},
