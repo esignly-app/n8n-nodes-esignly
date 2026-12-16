@@ -1,6 +1,6 @@
 # eSignly n8n Node
 
-This is the official community node for integrating [eSignly](https://esignly.com) with n8n. It allows you to automate electronic signatures, document conversion, template handling, and webhooks seamlessly within your n8n workflows.
+This is the official community node for integrating [eSignly](https://esignly.com) with n8n. It lets you automate electronic signature requests, template-based signing flows, document downloads, and API key preflight checks inside n8n workflows.
 
 ## Installation
 
@@ -13,109 +13,100 @@ To install this node in your n8n instance:
 
 ## Credentials
 
-To use the eSignly node, you need to configure an API Key.
+To use the eSignly node, configure an **eSignly Modern API** credential:
 
-1. Obtain your API Key from your eSignly account dashboard (Settings > API).
-2. In n8n, add a new **eSignly Modern API** credential.
-3. Paste your API Key. Example format: `your-api-key-here`.
-4. Select your environment:
-   - **Live Server (acc.esignly.com)**: Default live instance.
-5. Save the credential.
+1. Obtain your API Key from your eSignly account dashboard (**Settings > API**).
+2. In n8n, create a new **eSignly Modern API** credential.
+3. Paste your **API Key**.
+4. Select the **Environment**:
+   - **Live Server (acc.esignly.com)** (`https://acc.esignly.com`)
+5. Save and test the credential.
 
-> **Note**: Do not share your API key. eSignly uses Bearer token authentication securely under the hood.
+> **Note**: Keep your API key private. Credentials authenticate automatically via `Authorization: Bearer` and `X-Api-Key` headers and are tested against `GET /api/v1/api/templates`.
 
-## Operations
+## Resources and Operations
 
-The eSignly node provides several resources and operations:
+The eSignly node implements three resources:
 
-### 1. Contract Intelligence
-- **Analyze**: Analyze a contract automatically.
-- **Preflight**: Perform a preflight check on a contract.
+### 1. API Key
+- **Preflight**: Send a preflight check (`POST /api/v1/api/preflight`) with a **Payload JSON** object (default `{}`) to verify API key access and request configuration.
 
-### 2. Machine Evidence
-- **Create**: Generate machine-verifiable signing evidence.
+### 2. Signing Request
+- **Cancel**: Cancel an active signing request by **Assignment Key**.
+- **Create (Raw)**: Upload a document (from binary data or a public URL), wait for server-side conversion, and create a new signing request with recipients and signature fields.
+- **Create From Template**: Create a signing request from an existing eSignly template by selecting **Template Name or ID** and mapping **Signers by Role** (Name and Email for each template role). Optional **Additional Fields**: `Chain` (sequential signing), `Description`, `Idempotency Key`, and `Message`.
+- **Delete**: Delete a signing request by **Assignment Key**.
+- **Download Document**: Download the signed document by **Assignment Key** into the output item's `data` binary property.
+- **Get API Signing Request**: Retrieve full signing request details by **Assignment Key**.
+- **List API Signing Requests**: Retrieve all API signing requests.
+- **Update Recipient Email**: Change a recipient's email address on a signing request using **Assignment Key**, **Old Email**, and **New Email**.
 
-### 3. API Key
-- **Preflight**: Validate the configured API key against the server.
+### 3. Template
+- **Get API Template Details**: Retrieve details for a template by **Template Name or ID**.
+- **List API Templates**: Retrieve all available templates.
 
-### 4. Webhook
-- **List**: Retrieve registered webhooks.
-- **Create**: Register a new webhook endpoint.
+## Providing Documents (`Signing Request -> Create (Raw)`)
 
-### 5. Signing Request
-- **Get**: Fetch the status of a signing request.
-- **List**: Retrieve a list of signing requests.
-- **Cancel**: Cancel an active signing request.
-- **Delete**: Permanently delete a signing request.
-- **Download**: Download the signed PDF document.
-- **Update Email**: Change a recipient's email.
-- **Create**: Upload a document and create a completely new signing request.
-- **Create From Template**: Create a signing request utilizing an existing eSignly template.
+When using **Signing Request -> Create (Raw)**, select how to supply the document via **Document Source** (maximum file size: **25 MB**):
 
-### 6. Template
-- **Get**: Fetch details of a specific template.
-- **List**: Retrieve available templates.
+1. **Binary Data (From Previous Node)** (default):
+   - Place a node that outputs binary data before the eSignly node (for example, **Read/Write Files from Disk** or **HTTP Request** with *Response Format* set to *File*).
+   - Set **Binary Property** to the name of the binary property containing the file (default: `data`).
+2. **File URL**:
+   - Set **Document Source** to **File URL**.
+   - Provide a public `http://` or `https://` URL in **File URL**. Local and private network addresses are blocked for security.
 
-### 7. Custom API Call
-- Execute a custom API request against any eSignly endpoint.
+Optional **Additional Fields** for **Create (Raw)**:
+- **Idempotency Key**: Optional UUID to prevent duplicate signing requests (auto-generated if omitted).
+- **Message**: Optional message displayed to signers.
+- **Polling Timeout (Seconds)**: Maximum time to wait for document conversion before failing (default: `60`).
 
-## File Upload
+## Document Conversion Flow (`Create (Raw)`)
 
-When creating a new Signing Request via `Signing Request -> Create`, you must provide a PDF document:
+eSignly converts uploaded documents asynchronously before finalizing a signing request. **Signing Request -> Create (Raw)** handles this automatically in one execution:
 
-1. Use a node like **Read Binary File** or **HTTP Request** (with *Response Format* set to *File*) to fetch your PDF into n8n.
-2. Connect it to the eSignly node.
-3. In the eSignly node, toggle the **Input Binary Field** to the correct property name (default is `data`).
-4. The node automatically translates the binary property into a `multipart/form-data` payload and uploads it securely to eSignly.
+1. **Upload**: Sends the document, metadata, recipients, and fields as `multipart/form-data` to `POST /api/v1/api/signing-requests` with an `Idempotency-Key` header.
+2. **Poll**: Polls the returned conversion `status_url` every 5 seconds (up to **Polling Timeout (Seconds)**) until `document_conversion.status` is `success`.
+3. **Finalize**: Submits a second `multipart/form-data` request to `POST /api/v1/api/signing-requests` referencing the returned `document_key`, and outputs the created signing request response.
 
-## Conversion Flow
+## JSON Input Mode (`Create (Raw)`)
 
-eSignly relies on an asynchronous conversion mechanism for raw document uploads. The **Create** operation handles this automatically via the following steps:
+For **Signing Request -> Create (Raw)**, both **Recipient Input Mode** and **Field Input Mode** default to **UI**, or can be switched to **JSON** to pass arrays directly (or via n8n expressions).
 
-1. **Upload/Create**: The node sends the PDF file to the `/signing-requests` endpoint.
-2. **Conversion Pending**: The API returns a `202 Accepted` status .
-3. **Poll**: The node automatically polls the `/document-conversions/{jobKey}` endpoint in the background until the conversion status is `success`.
-4. **Key Extraction**: Upon success, it extracts the generated `document_key` .
-5. **Resume**: The node triggers a subsequent JSON-based request to `/signing-requests` passing the `document_key`. This links the converted document to the final signing workflow instead of duplicating the document.
-6. **Final Response**: Returns the completed signing request details.
-
-> **Note**: This two-step process is required by the API architecture. You do not need to manually manage polling; the node handles it natively during a single execution step.
-
-## JSON Examples
-
-Some endpoints require advanced parameters such as `recipients` or `fields` formatted as JSON objects/arrays.
-
-### Recipients Example
+### Recipients JSON Example
 ```json
 [
   {
-    "role": "Signer",
     "name": "John Doe",
     "email": "john.doe@example.com",
-    "kind": "signature",
-    "private_message": "Please sign this contract ASAP."
+    "role": "Signer 1"
   }
 ]
 ```
 
-### Fields Example
+### Fields JSON Example
+Supported `type` values are `checkbox`, `date`, `dropdown`, `initials`, `radio`, `signature`, `stamp`, and `text`. `recipient_index` is 0-based and references the corresponding entry in `Recipients`.
+
 ```json
 [
   {
     "type": "signature",
-    "name": "Client Signature",
     "page": 1,
-    "x": 100,
-    "y": 200,
+    "recipient_index": 0,
+    "left": 100,
+    "top": 200,
     "width": 150,
     "height": 50,
-    "required": true
+    "required": true,
+    "label": "Client Signature"
   }
 ]
 ```
 
-These parameters can be supplied directly in the UI fields as valid JSON or injected dynamically via Expressions (e.g. `{{ $json.myRecipientsArray }}`).
+For `dropdown` and `radio` fields in **UI** mode, at least two options (**Option 1**, **Option 2**, and any **Additional Options**) are required.
+
+Invalid JSON in **Payload JSON**, **Recipients JSON**, or **Fields JSON** raises a `NodeOperationError` with the parse error details.
 
 ## License
 
-MIT License
+[MIT](LICENSE.md)
